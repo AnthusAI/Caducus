@@ -10,6 +10,7 @@ import time
 from datetime import datetime, timedelta
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from .catalog import catalog_from_mapping
@@ -241,6 +242,7 @@ X_PRICES = PriceTable(
     post_with_url=Price("0.200", "USD", "X price list, 2026-11-12: create post with URL"),
     delete=Price("0.010", "USD", "X price list, 2026-11-12: delete"),
     read_per_post=Price("0.005", "USD", "X price list, 2026-11-12: read, per post returned"),
+    count_recent=Price("0.005", "USD", "X price list, 2026-12-04: counts, recent, per request"),
 )
 
 
@@ -257,6 +259,8 @@ class FakeX:
         self.requests: List[Dict[str, Any]] = []
         self.posts: List[Dict[str, Any]] = []
         self.script: List[Any] = []
+        self.counts: Dict[str, int] = {}  # search query -> posts in the last seven days
+        self.count_field = "total_post_count"  # X's docs also show total_tweet_count
         self._ids = itertools.count(1000)
         fake = self
 
@@ -304,6 +308,10 @@ class FakeX:
                         for p in reversed(fake.posts)
                     ]
                     return self._answer(200, {"data": shown} if shown else {"meta": {"result_count": 0}})
+                if self.command == "GET" and self.path.startswith("/2/tweets/counts/recent"):
+                    query = parse_qs(urlparse(self.path).query).get("query", [""])[0]
+                    total = fake.counts.get(query, 0)
+                    return self._answer(200, {"data": [], "meta": {fake.count_field: total}})
                 self._answer(404, {"title": "Not Found"})
 
             do_GET = do_POST = do_DELETE = _handle

@@ -83,3 +83,30 @@ def test_the_log_row_with_cost_matches_the_schema(world):
     world.x.send(world.queued_row("e1"))
     world.x.delete(world.queued_row("e1"), by="editor")
     jsonschema.validate(world.queued_row("e1"), schema)
+
+
+def test_recent_count_reads_either_field_and_charges_once(world):
+    world.x_server.counts["#A"] = 7
+    assert world.x.recent_count(world.account, "#A") == 7
+    world.x_server.count_field = "total_tweet_count"
+    assert world.x.recent_count(world.account, "#A") == 7
+    assert str(world.guard.spent) == "0.010"
+
+
+def test_recent_count_needs_a_price_and_a_query(world):
+    from dataclasses import replace
+    from caducus.notify.channels.x import XRefused
+
+    with pytest.raises(XRefused):
+        world.x.recent_count(world.account, " ")
+    world.x._prices = replace(X_PRICES, count_recent=None)
+    with pytest.raises(XRefused, match="no price"):
+        world.x.recent_count(world.account, "#A")
+    assert world.x_server.requests == []
+
+
+def test_recent_count_with_no_answer_is_unknown_outcome(world):
+    world.x_server.script.append(("hang",))
+    with pytest.raises(UnknownOutcome):
+        world.x.recent_count(world.account, "#A")
+    assert world.guard.spent == 0
