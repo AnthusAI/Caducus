@@ -8,7 +8,9 @@ from decimal import Decimal
 
 from behave import given, then, when
 
-from caducus.notify.channels.x import UnknownOutcome
+from urllib.parse import parse_qs, urlparse
+
+from caducus.notify.channels.x import UnknownOutcome, XRefused
 from caducus.notify.delivery_log import DeliveryLog
 from caducus.notify.directory import ChannelAccount, account_key
 from caducus.notify.fakes import FakeClock, World, XWorld, X_TOKEN
@@ -435,3 +437,77 @@ def step_shows_withdrawn(context):
 def step_failed_later(context):
     context.log.advance("e1", context.delivery["deliveryId"], "failed")
     assert _logged(context)["status"] == "withdrawn"
+
+
+# -- counting recent posts ----------------------------------------------------
+
+
+@given("X's price list as of 2026-12-04: counting recent posts 0.005 USD per request")
+def step_count_price(context):
+    assert context.xw.x._prices.count_recent.amount == "0.005"
+
+
+@given('X says {total:d} posts used "{query}" in the last seven days')
+def step_x_counts(context, total, query):
+    context.xw.x_server.counts[query] = total
+
+
+@given('X names the count "{field}"')
+def step_count_field(context, field):
+    context.xw.x_server.count_field = field
+
+
+@given('X answers the count request with {code:d} "{detail}"')
+def step_count_status(context, code, detail):
+    context.xw.x_server.script.append(("status", code, {"title": detail}, {}))
+
+
+@given("X answers the count request with 429 and a reset time {seconds:d} seconds away")
+def step_count_429(context, seconds):
+    reset = int(context.xw.clock().timestamp()) + seconds
+    context.xw.x_server.script.append(
+        ("status", 429, {"title": "Too Many Requests"}, {"x-rate-limit-reset": str(reset)})
+    )
+
+
+@given("X answers the count request with no count")
+def step_count_none(context):
+    context.xw.x_server.script.append(("status", 200, {"meta": {}}, {}))
+
+
+@when('the host asks how many recent posts match "{query}"')
+def step_ask_count(context, query):
+    context.count, context.count_refusal = None, None
+    try:
+        context.count = context.xw.x.recent_count(context.xw.account, query)
+    except XRefused as error:
+        context.count_refusal = str(error)
+
+
+@then("the host is told {total:d}")
+def step_told(context, total):
+    assert context.count == total, (context.count, context.count_refusal)
+
+
+@then('the count is refused because "{reason}"')
+def step_count_refused(context, reason):
+    assert context.count is None and context.count_refusal == reason, (
+        context.count, context.count_refusal)
+
+
+@then('X was asked for the query "{query}" once')
+def step_asked_once(context, query):
+    (request,) = context.xw.x_server.requests
+    assert request["method"] == "GET"
+    assert parse_qs(urlparse(request["path"]).query)["query"] == [query]
+    assert "%23" in request["path"], request["path"]
+
+
+@then("X was not asked anything")
+def step_not_asked(context):
+    assert context.xw.x_server.requests == []
+
+
+@then("the channel did not wait")
+def step_no_wait(context):
+    assert context.xw.waits == []

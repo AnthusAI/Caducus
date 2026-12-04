@@ -27,6 +27,13 @@ not retried. A 429 is a definite "not processed": the channel waits until
 
 The text is posted exactly as the host drafted it; the channel adds nothing that
 X would turn into a mention or a link.
+
+Counting. `recent_count(account, query)` asks X how many posts matched a search
+query in the last seven days (`GET /2/tweets/counts/recent`, priced per request).
+It goes through the same guard as a post: refused when the host has paused the
+account or the budget cannot cover it, and charged to the same budget once X
+answers. It never waits out a 429; it raises `XRefused` and the host carries on
+without the number.
 """
 
 from __future__ import annotations
@@ -71,6 +78,8 @@ class PriceTable:
     post_with_url: Price
     delete: Price
     read_per_post: Price
+    # GET /2/tweets/counts/recent, per request. Optional: without it `recent_count` refuses.
+    count_recent: Optional[Price] = None
 
 
 class TokenProvider:
@@ -157,7 +166,8 @@ class XApi:
         self._sleep = sleep
 
     def call(
-        self, account: ChannelAccount, method: str, path: str, payload: Optional[Any] = None
+        self, account: ChannelAccount, method: str, path: str, payload: Optional[Any] = None,
+        wait_on_rate_limit: bool = True,
     ) -> Any:
         while True:
             headers = {
@@ -170,6 +180,8 @@ class XApi:
             except OSError as error:
                 raise UnknownOutcome("no answer from X: %s" % error) from None
             if answer.status == 429:
+                if not wait_on_rate_limit:
+                    raise XRefused("429 rate limited")
                 reset = answer.headers.get("x-rate-limit-reset")
                 if reset is None:
                     raise XRefused("429 with no x-rate-limit-reset; not processed")
@@ -338,6 +350,38 @@ class XChannel(Channel):
         if not post_id:
             raise UnknownOutcome("X accepted the post but returned no id")
         return self._sent(delivery, account, post_id, attempts, price)
+
+    # -- count ---------------------------------------------------------------
+
+    def recent_count(self, account: ChannelAccount, query: str) -> int:
+        """How many posts matched `query` in the last seven days.
+
+        Raises `XRefused` when the host's guard refuses (paused, budget reached), when
+        there is no price for counts, or when X refuses, rate-limits or answers with no
+        count; `UnknownOutcome` when X gives no answer. The price is charged to the
+        host's guard once X has answered with a count.
+        """
+        price = self._prices.count_recent
+        if price is None:
+            raise XRefused("no price for counting posts")
+        if not query.strip():
+            raise XRefused("empty query")
+        reason = self._guard.refusal(account, price)
+        if reason:
+            emit(LOGGER, "x_count_refused", reason=reason)
+            raise XRefused(reason)
+        data = self._api.call(
+            account, "GET", "/2/tweets/counts/recent?" + urlencode({"query": query}),
+            wait_on_rate_limit=False,
+        )
+        meta = data.get("meta") or {}
+        # X's docs disagree on the name: the quickstart says total_tweet_count, the schema total_post_count.
+        total = meta.get("total_post_count", meta.get("total_tweet_count"))
+        if isinstance(total, bool) or not isinstance(total, int):
+            raise XRefused("X answered with no count")
+        self._guard.charged(account, price)
+        emit(LOGGER, "x_counted", count=total)
+        return total
 
     # -- delete --------------------------------------------------------------
 
