@@ -5,15 +5,14 @@ from __future__ import annotations
 import json
 import logging
 from decimal import Decimal
+from urllib.parse import parse_qs, urlparse
 
 from behave import given, then, when
-
-from urllib.parse import parse_qs, urlparse
 
 from caducus.notify.channels.x import UnknownOutcome, XRefused
 from caducus.notify.delivery_log import DeliveryLog
 from caducus.notify.directory import ChannelAccount, account_key
-from caducus.notify.fakes import FakeClock, World, XWorld, X_TOKEN
+from caducus.notify.fakes import X_TOKEN, FakeClock, World, XWorld
 from caducus.notify.kinds import registry_from_mapping
 from caducus.notify.prices import Price
 from caducus.notify.store import MemoryStore
@@ -511,3 +510,52 @@ def step_not_asked(context):
 @then("the channel did not wait")
 def step_no_wait(context):
     assert context.xw.waits == []
+
+
+class _ScenarioMediaFetcher:
+    def __init__(self, raw):
+        self.raw = raw
+
+    def fetch(self, url, max_bytes):
+        assert url == "https://news.example.com/cover.png"
+        assert max_bytes >= len(self.raw)
+        return self.raw, "image/png"
+
+
+@given("the host has a validated cover image")
+def step_cover_image(context):
+    import hashlib
+
+    from caducus.notify.fakes import X_PRICES
+
+    raw = b"\x89PNG\r\n\x1a\nscenario cover bytes"
+    context.cover_image = {"url": "https://news.example.com/cover.png", "sha256": hashlib.sha256(raw).hexdigest(),
+                           "contentType": "image/png", "size": len(raw)}
+    context.xw.x._media_fetcher = _ScenarioMediaFetcher(raw)
+    context.xw.x._prices = X_PRICES
+
+
+@when('the host sends the announcement "{event_id}" with a required cover')
+def step_send_with_cover(context, event_id):
+    context.event_ids.append(event_id)
+    context.results.append(context.xw.announce(event_id, TEXT_WITH_LINK, url=LINK, image=context.cover_image, image_required=True))
+
+
+@when('the host sends the announcement "{event_id}" with a required but missing cover')
+def step_send_with_missing_cover(context, event_id):
+    context.event_ids.append(event_id)
+    context.results.append(context.xw.announce(event_id, TEXT_WITH_LINK, url=LINK, image_required=True))
+
+
+@then("that post carries the uploaded cover's media id")
+def step_cover_attached(context):
+    (upload,) = context.xw.x_server.uploads
+    post = context.xw.x_server.posts[0]
+    assert upload["category"] == "tweet_image"
+    assert post["media"] == {"media_ids": [upload["id"]]}
+
+
+@then("the delivery failed because the required cover is unavailable")
+def step_missing_cover_failed(context):
+    row = _row(context)
+    assert row["status"] == "failed" and "required cover image is unavailable" in row["reason"]

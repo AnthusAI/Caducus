@@ -12,7 +12,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional
 
 from .catalog import Catalog
-from .cloudwatch import KIND as ALARM_KIND, STATES
+from .cloudwatch import KIND as ALARM_KIND
+from .cloudwatch import STATES
 from .delivery_log import DeliveryLog
 from .directory import ChannelAccount, Directory, Recipient
 from .events import Event, EventInvalid, parse_event, parse_timestamp
@@ -253,7 +254,12 @@ class Router:
                 product=event.product, site=event.site, reason="no audience",
             )
             return Result("refused", "no audience", [row])
-        item = {"text": text, "url": event.facts.get("url", "")}
+        image_required = event.facts.get("imageRequired") is True
+        item = {"text": text, "url": event.facts.get("url", ""), "imageRequired": image_required}
+        if image_required:
+            # Keep only a small validated descriptor in the queue payload; image bytes
+            # are fetched and hash-checked by the X sender and never copied through SQS.
+            item["image"] = event.facts.get("image")
         row = self._dispatcher.dispatch(
             event_id=event.event_id, kind=kind, product=event.product,
             site=event.site, recipient=account, channel=account.channel, item=item,
