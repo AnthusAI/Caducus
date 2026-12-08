@@ -133,3 +133,16 @@ Feature: A host announces on a publication's X account through Caducus
     When the host sends the announcement "delivery:announcement-0a1b#x#acct1#g1:a1" with a link
     And the host sends the announcement "delivery:announcement-0a1b#x#acct1#g2:a1" with a link
     Then there are 2 deliveries to the account "@example_pub" on the channel "x"
+
+  Scenario: A required cover is uploaded and attached to the Story announcement
+    Given the host has a validated cover image
+    When the host sends the announcement "story.announce:acct1:cover" with a required cover
+    And the X channel handles the queue
+    Then exactly one post is made at X
+    And that post carries the uploaded cover's media id
+
+  Scenario: A required cover never degrades to a text-only announcement
+    When the host sends the announcement "story.announce:acct1:missing-cover" with a required but missing cover
+    And the X channel handles the queue
+    Then nothing was posted at X
+    And the delivery failed because the required cover is unavailable
