@@ -38,11 +38,16 @@ without the number.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import ipaddress
 import json
 import logging
 import re
+import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
@@ -58,6 +63,7 @@ from .base import Channel, Outcome
 
 LOGGER = logging.getLogger("caducus.notify.x")
 API = "https://api.x.com"
+NATIVE_IMAGE_UPLOAD_SUPPORTED = True
 URL_IN_TEXT = re.compile(r"https?://\S+")
 
 
@@ -80,6 +86,52 @@ class PriceTable:
     read_per_post: Price
     # GET /2/tweets/counts/recent, per request. Optional: without it `recent_count` refuses.
     count_recent: Optional[Price] = None
+    # X's published price list does not currently enumerate the media-upload endpoint.
+    # A host must supply an explicit price before a required cover can be uploaded.
+    media_upload: Optional[Price] = None
+
+
+class MediaFetcher:
+    def fetch(self, url: str, max_bytes: int) -> tuple[bytes, str]:
+        raise NotImplementedError
+
+
+class UrllibMediaFetcher(MediaFetcher):
+    """Fetch a public HTTPS image without forwarding the X bearer token or following redirects."""
+
+    def fetch(self, url: str, max_bytes: int) -> tuple[bytes, str]:
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+            raise XRefused("cover image must use a public HTTPS URL")
+        hostname = parts.hostname.lower().rstrip(".")
+        if hostname in {"localhost", "localhost.localdomain"} or hostname.endswith((".local", ".internal", ".localhost")):
+            raise XRefused("cover image URL is not public")
+        try:
+            addresses = {ipaddress.ip_address(row[4][0]) for row in socket.getaddrinfo(hostname, parts.port or 443, type=socket.SOCK_STREAM)}
+        except (OSError, ValueError):
+            raise XRefused("cover image host could not be resolved") from None
+        if not addresses or any(not address.is_global for address in addresses):
+            raise XRefused("cover image host is not public")
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, request, response, code, message, headers, new_url):  # type: ignore[no-untyped-def]
+                return None
+
+        opener = urllib.request.build_opener(NoRedirect)
+        request = urllib.request.Request(url, headers={"Accept": "image/jpeg,image/png,image/webp,image/gif"})
+        try:
+            with opener.open(request, timeout=15) as response:
+                content_type = response.headers.get_content_type().lower()
+                if response.status != 200:
+                    raise XRefused("cover image could not be fetched")
+                raw = response.read(max_bytes + 1)
+        except urllib.error.HTTPError as error:
+            raise XRefused("cover image fetch returned HTTP %s" % error.code) from None
+        except (urllib.error.URLError, TimeoutError, OSError):
+            raise XRefused("cover image could not be fetched") from None
+        if len(raw) > max_bytes:
+            raise XRefused("cover image exceeds the upload limit")
+        return raw, content_type
 
 
 class TokenProvider:
@@ -110,6 +162,30 @@ class RecentPosts:
 
     def find(self, account: ChannelAccount, match: str) -> RecentResult:
         raise NotImplementedError
+
+
+def _image_signature_matches(content_type: str, raw: bytes) -> bool:
+    """Check that the fetched bytes actually match the declared image format before upload."""
+    if content_type == "image/jpeg":
+        return raw.startswith(b"\xff\xd8\xff")
+    if content_type == "image/png":
+        return raw.startswith(b"\x89PNG\r\n\x1a\n")
+    if content_type == "image/gif":
+        return raw.startswith((b"GIF87a", b"GIF89a"))
+    if content_type == "image/webp":
+        return len(raw) >= 12 and raw.startswith(b"RIFF") and raw[8:12] == b"WEBP"
+    return False
+
+
+def _sum_price(*prices: Price) -> Price:
+    """Reserve the combined amount in one guard check while retaining both source notes."""
+    from decimal import Decimal
+
+    currencies = {price.currency for price in prices}
+    if len(currencies) != 1:
+        raise ValueError("X request prices must use one currency")
+    return Price(str(sum((Decimal(price.amount) for price in prices), Decimal("0"))),
+                 prices[0].currency, "; ".join(dict.fromkeys(price.note for price in prices)))
 
 
 @dataclass(frozen=True)
@@ -246,6 +322,7 @@ class XChannel(Channel):
         http: Http,
         recent: Optional[RecentPosts] = None,
         recent_count: Optional[int] = None,
+        media_fetcher: Optional[MediaFetcher] = None,
         base_url: str = API,
         sleep: Callable[[float], None] = time.sleep,
     ):
@@ -260,6 +337,7 @@ class XChannel(Channel):
                 raise ValueError("pass `recent`, or `recent_count` for the built-in reader")
             recent = XRecentPosts(self._api, recent_count)
         self._recent = recent
+        self._media_fetcher = media_fetcher or UrllibMediaFetcher()
 
     # -- bookkeeping ---------------------------------------------------------
 
@@ -303,6 +381,10 @@ class XChannel(Channel):
             return self._fail(delivery, "account unknown" if account is None else "content missing")
         item = content["items"][0]
         text, match = item["text"], item.get("url") or item["text"]
+        image_required = bool(item.get("imageRequired"))
+        image = item.get("image") if image_required else None
+        if image_required and not isinstance(image, Mapping):
+            return self._fail(delivery, "required cover image is unavailable; no text-only post was sent")
         post_price = self._prices.post_with_url if URL_IN_TEXT.search(text) else self._prices.post
         attempts = current.get("attempts", 0) + 1
         claimed = self._store.put_if_absent(
@@ -318,13 +400,18 @@ class XChannel(Channel):
                 if result.post_id:
                     return self._sent(delivery, account, result.post_id, attempts, self._read_price(result))
                 self._charge_read(delivery, account, self._read_price(result))
-            reason = self._guard.refusal(account, post_price)
+            image_price = self._prices.media_upload if image_required else None
+            if image_required and image_price is None:
+                return self._fail(delivery, "no configured price for required cover-image upload; no post was sent")
+            guard_price = _sum_price(image_price, post_price) if image_price is not None else post_price
+            reason = self._guard.refusal(account, guard_price)
             if reason:
                 self._store.delete(pk, "CLAIM#" + delivery_id)
                 self._log.advance(event_id, delivery_id, "refused", reason=reason)
                 emit(LOGGER, "x_refused", eventId=event_id, deliveryId=delivery_id, reason=reason)
                 return Outcome("failed", reason=reason)
-            return self._post(delivery, account, text, match, post_price, attempts)
+            media_id = self._upload_cover(delivery, account, image, image_price) if image_required else None
+            return self._post(delivery, account, text, match, post_price, attempts, media_id=media_id)
         except UnknownOutcome:
             self._log.advance(event_id, delivery_id, "queued", attempts=attempts)
             emit(LOGGER, "x_unknown_outcome", eventId=event_id, deliveryId=delivery_id)
@@ -334,10 +421,13 @@ class XChannel(Channel):
 
     def _post(
         self, delivery: Mapping[str, Any], account: ChannelAccount, text: str,
-        match: str, price: Price, attempts: int,
+        match: str, price: Price, attempts: int, *, media_id: Optional[str] = None,
     ) -> Outcome:
         try:
-            answer = self._api.call(account, "POST", "/2/tweets", {"text": text})
+            payload: Dict[str, Any] = {"text": text}
+            if media_id:
+                payload["media"] = {"media_ids": [media_id]}
+            answer = self._api.call(account, "POST", "/2/tweets", payload)
         except XRefused as error:
             if "duplicate content" in str(error).lower():
                 # X says this text is already posted. Believe it only once the account shows it.
@@ -350,6 +440,41 @@ class XChannel(Channel):
         if not post_id:
             raise UnknownOutcome("X accepted the post but returned no id")
         return self._sent(delivery, account, post_id, attempts, price)
+
+    def _upload_cover(self, delivery: Mapping[str, Any], account: ChannelAccount, image: Mapping[str, Any], price: Price) -> str:
+        """Upload only the validator-pinned bytes. Any mismatch ends the attempt before create-post."""
+        url, digest, content_type, expected_size = image.get("url"), image.get("sha256"), image.get("contentType"), image.get("size")
+        supported = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+        if (not isinstance(url, str) or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest)
+                or content_type not in supported or isinstance(expected_size, bool) or not isinstance(expected_size, int)
+                or expected_size < 1 or expected_size > 5_000_000):
+            raise XRefused("required cover descriptor is invalid; no post was sent")
+        raw, fetched_type = self._media_fetcher.fetch(url, 5_000_000)
+        if (len(raw) != expected_size or fetched_type.lower() != content_type or hashlib.sha256(raw).hexdigest() != digest.lower()
+                or not _image_signature_matches(content_type, raw)):
+            raise XRefused("cover image changed after validation or has an unsupported format; no post was sent")
+        try:
+            answer = self._api.call(account, "POST", "/2/media/upload", {
+                "media": base64.b64encode(raw).decode("ascii"), "media_category": "tweet_image",
+            })
+        except UnknownOutcome:
+            # X may have accepted and billed the upload despite a lost response.
+            self._log.advance(delivery["eventId"], delivery["deliveryId"], "queued", charge=price)
+            self._guard.charged(account, price)
+            raise
+        except XRefused as error:
+            if "403" in str(error) or "forbidden" in str(error).lower():
+                raise XRefused("X refused the cover upload; reconnect the account with media.write. No post was sent.") from None
+            raise
+        media_id = (answer.get("data") or {}).get("id")
+        if not isinstance(media_id, str) or not media_id:
+            # The upload got a successful response. Charge it before refusing the incomplete answer.
+            self._log.advance(delivery["eventId"], delivery["deliveryId"], "queued", charge=price)
+            self._guard.charged(account, price)
+            raise UnknownOutcome("X accepted the cover upload but returned no media id")
+        self._log.advance(delivery["eventId"], delivery["deliveryId"], "queued", charge=price)
+        self._guard.charged(account, price)
+        return media_id
 
     # -- count ---------------------------------------------------------------
 

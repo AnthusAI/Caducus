@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import itertools
 import json
 import os
@@ -10,20 +11,20 @@ import time
 from datetime import datetime, timedelta
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
 from typing import Any, Dict, List, Mapping, Optional, Sequence
+from urllib.parse import parse_qs, urlparse
 
 from .catalog import catalog_from_mapping
-from .files import load_mapping
 from .channels.email import EmailChannel, Mailer, Throttled
 from .channels.x import Guard, PriceTable, TokenProvider, UrllibHttp, XChannel
 from .delivery_log import DeliveryLog
 from .directory import ChannelAccount, StaticDirectory, account_key
-from .prices import Price
+from .files import load_mapping
 from .grouping import Dispatcher
 from .handlers.router import process_envelope
 from .incidents import IncidentTracker
 from .kinds import Kind, load_registry
+from .prices import Price
 from .queues import MemoryQueues
 from .routing import MemoryPreferences, Router
 from .store import MemoryStore
@@ -243,6 +244,7 @@ X_PRICES = PriceTable(
     delete=Price("0.010", "USD", "X price list, 2026-11-12: delete"),
     read_per_post=Price("0.005", "USD", "X price list, 2026-11-12: read, per post returned"),
     count_recent=Price("0.005", "USD", "X price list, 2026-12-04: counts, recent, per request"),
+    media_upload=Price("0.005", "USD", "test-only configured media upload price"),
 )
 
 
@@ -260,6 +262,7 @@ class FakeX:
         self.posts: List[Dict[str, Any]] = []
         self.script: List[Any] = []
         self.counts: Dict[str, int] = {}  # search query -> posts in the last seven days
+        self.uploads: List[Dict[str, Any]] = []
         self.count_field = "total_post_count"  # X's docs also show total_tweet_count
         self._ids = itertools.count(1000)
         fake = self
@@ -290,8 +293,13 @@ class FakeX:
                     return self._answer(step[1], step[2], step[3])
                 if step and step[0] == "hang":
                     return time.sleep(1)  # longer than the client waits: it times out
+                if self.command == "POST" and self.path == "/2/media/upload":
+                    raw = base64.b64decode(body["media"])
+                    upload_id = str(next(fake._ids))
+                    fake.uploads.append({"id": upload_id, "bytes": raw, "category": body["media_category"]})
+                    return self._answer(200, {"data": {"id": upload_id}})
                 if self.command == "POST" and self.path == "/2/tweets":
-                    post = {"id": str(next(fake._ids)), "text": body["text"]}
+                    post = {"id": str(next(fake._ids)), "text": body["text"], "media": body.get("media")}
                     fake.posts.append(post)
                     if step and step[0] == "post-then-hang":
                         return time.sleep(1)
@@ -373,12 +381,16 @@ class XWorld(World):
             sleep=self.waits.append,
         )
 
-    def announce(self, event_id: str, text: Optional[str], url: str = "", account: Optional[str] = None):  # type: ignore[no-untyped-def]
+    def announce(self, event_id: str, text: Optional[str], url: str = "", account: Optional[str] = None,
+                 image: Optional[Mapping[str, Any]] = None, image_required: bool = False):  # type: ignore[no-untyped-def]
         facts: Dict[str, Any] = {"title": "A Story"}
         if text is not None:
             facts["text"] = text
         if url:
             facts["url"] = url
+        facts["imageRequired"] = image_required
+        if image is not None:
+            facts["image"] = dict(image)
         return self.router.handle_detail(
             {
                 "schema": 1, "eventId": event_id, "kind": "story.announce",
@@ -429,7 +441,12 @@ class PublicWorld(World):
         move_effective_at: Optional[Any] = None,
     ) -> None:
         from .audience import (
-            AudienceDirectory, AudienceKeys, AudienceList, AudienceSettings, PublicAudience, StaticDomains,
+            AudienceDirectory,
+            AudienceKeys,
+            AudienceList,
+            AudienceSettings,
+            PublicAudience,
+            StaticDomains,
         )
 
         super().__init__(
