@@ -19,10 +19,17 @@
       "text": "Reworked in PR #5: no CDK, no OIDC bootstrap, no deploy workflow, no account (dropped). What remains of this task: the package builds, ships its schemas and base kinds as package data, installs cleanly with only caducus[notify] (boto3) and imports without PyYAML; PyYAML and virtuus moved to a radar extra; ci.yml and release.yml install Biblicus from PyPI and CI runs on develop. Publishing to PyPI still needs the release job fixed after merge.",
       "created_at": "2026-11-04T17:16:18.272135Z",
       "comment_type": "default"
+    },
+    {
+      "id": "d41b7897-d74f-478e-91e0-8fbd7ebf2fa0",
+      "author": "home",
+      "text": "Native X cover code in Caducus #26 is on develop. It has no conventional feat commit, so the release workflow would not version it. Document the public contract and add the feature marker before promoting the package. Papyrus PPY-a1aaf6 tracks the consumer rollout.",
+      "created_at": "2026-12-08T11:24:54.245336Z",
+      "comment_type": "default"
     }
   ],
   "created_at": "2026-11-04T13:14:29.167339Z",
-  "updated_at": "2026-11-04T17:16:18.272325Z",
+  "updated_at": "2026-12-08T11:24:54.245559Z",
   "closed_at": null,
   "right_now_summary": null,
   "right_now_updated_at": null,
