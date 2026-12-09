@@ -1,0 +1,20 @@
+{
+  "id": "kanbus-51b50670-c353-4001-8a40-2c5edd34639f",
+  "title": "X channel: post an ordered thread with a picture and alt text on each post, resumable after a confirmed prefix",
+  "description": "Papyrus issue PPY-3a265b (Announce Articles on X as illustrated threads) is built on the Papyrus side and blocked on this. Caducus 0.6.0 (src/caducus/notify/channels/x.py) posts ONE post with at most ONE native cover (facts.image, POST /2/media/upload, create-post with media.media_ids). It has no way to post a thread, so Papyrus will not call X itself.\n\nWhat is missing, exactly:\n1. A module flag `THREAD_SUPPORTED = True` in caducus.notify.channels.x (Papyrus reads it as it reads NATIVE_IMAGE_UPLOAD_SUPPORTED; turning threads on with announcements On is refused until it is True).\n2. A reply capability: create-post with reply.in_reply_to_tweet_id, so post N replies to post N-1 (and the lead is a plain post).\n3. Per-post media: facts.thread.posts[i].media = {url, sha256, contentType, size, alt}; verify the fetched bytes against sha256/size/type exactly as the cover is verified, upload with POST /2/media/upload, and set the alt text (POST /2/media/metadata) before attaching media_ids. One picture per post.\n4. The event shape Papyrus sends: a story.announce event whose facts are {title, text (the lead), url, thread: {posts: [{text, media|null}], after: [post ids already confirmed, in order]}}. The last post carries url. `after` means: do not post those again; continue by replying to the last of them.\n5. A per-post result on the delivery log row: threadPosts: [post id, ...] for the posts this event confirmed, in order (providerMessageId stays the lead post id; cost is the running total including uploads), and threadAmbiguous: true when X gave no clear answer for a post (a timeout or a lost response). When ambiguous, Caducus must STOP and post nothing more (it must not read recent posts and carry on blindly): Papyrus blocks the delivery and asks a person to reconcile against the account, then resubmits with the confirmed ids in `after`.\n6. Budget and guard: ask the Guard for the posts still to make, each priced (post, post_with_url for the last, media_upload per picture); a refusal part-way closes the delivery refused with threadPosts holding the confirmed prefix. Pause and budget never block delete.\n7. Delete: XChannel.delete on a thread delivery deletes every post of the thread (Papyrus withdraw and correct use it).\n8. Fakes: fakes.FakeX must serve reply, media metadata and a scripted ambiguous/failed post so the above is testable with no live call. Docs: docs/notifications-plan.md section next to Required covers.\n\nPapyrus side (merged or in the PR for PPY-3a265b): src/papyrus_content/announcements/thread.py, channel.py (Broadcaster.submit_thread, DeliveryView.posts/ambiguous), caducus_x.py (CaducusBroadcaster.submit_thread), fakes.py (FakeX.deliver_thread is the behaviour this issue must match), docs/announcement-records.md \"Articles as illustrated threads\". No live X call and no budget change is authorized by this issue.",
+  "type": "story",
+  "status": "open",
+  "priority": 2,
+  "assignee": null,
+  "creator": null,
+  "parent": "kanbus-90737cee-7479-4411-bb09-5f5ca4b08818",
+  "labels": [],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-09T04:42:06.048333Z",
+  "updated_at": "2026-12-09T04:42:06.048590Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {}
+}
