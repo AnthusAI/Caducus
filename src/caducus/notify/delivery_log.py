@@ -186,11 +186,20 @@ class DeliveryLog:
         attempts: Optional[int] = None,
         charge: Optional[Price] = None,
         actor: Optional[str] = None,
+        thread_post: Optional[str] = None,
+        thread_after: Optional[List[str]] = None,
+        thread_ambiguous: bool = False,
+        thread_deleted: Optional[str] = None,
     ) -> Item:
         """Report a new status. The row keeps the worse of what it has and what arrived.
 
         `charge` adds to the delivery's cost, which only ever grows. `actor`
         says who withdrew a post and is required with the status "withdrawn".
+
+        A thread keeps what X confirmed: `thread_post` appends one confirmed post id to
+        `threadPosts` (in order, never twice), `thread_after` records once the ids an earlier
+        event had already confirmed, `thread_ambiguous` marks that X gave no clear answer for a
+        post, and `thread_deleted` appends one post id to `threadDeleted` when it is taken down.
         """
         if status not in RANK and status not in TERMINAL:
             raise ValueError("unknown status %s" % status)
@@ -221,6 +230,14 @@ class DeliveryLog:
                 updated["attempts"] = max(attempts, updated.get("attempts", 0))
             if charge is not None:
                 _add_cost(updated, charge)
+            if thread_post and thread_post not in updated.get("threadPosts", []):
+                updated["threadPosts"] = [*updated.get("threadPosts", []), thread_post]
+            if thread_after and "threadAfter" not in updated:
+                updated["threadAfter"] = list(thread_after)
+            if thread_ambiguous:
+                updated["threadAmbiguous"] = True
+            if thread_deleted and thread_deleted not in updated.get("threadDeleted", []):
+                updated["threadDeleted"] = [*updated.get("threadDeleted", []), thread_deleted]
             return updated
 
         return self._store.update(event_key(event_id), "DELIVERY#" + delivery_id, change)
