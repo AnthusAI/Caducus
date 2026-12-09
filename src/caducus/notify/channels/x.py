@@ -28,6 +28,22 @@ not retried. A 429 is a definite "not processed": the channel waits until
 The text is posted exactly as the host drafted it; the channel adds nothing that
 X would turn into a mention or a link.
 
+Threads. A `story.announce` event whose `facts.thread` is `{posts: [{text, media}], after: [ids]}`
+is posted as an ordered thread: the first post to make is a plain post (or a reply to the last
+of `after`), and each later post replies to the one before it. `media` is
+`{url, sha256, contentType, size, alt}`: one picture, verified exactly as a cover is, uploaded
+(`POST /2/media/upload`) and given its alt text (`POST /2/media/metadata`) before it is attached.
+`after` are the ids the host already confirmed: they are never posted again. Every picture is
+checked and priced before the first post goes out. Each confirmed post is recorded on the delivery
+at once (`threadPosts`), with its price. The Guard is asked before each post (with its upload); a
+refusal part-way closes the delivery `refused` with the confirmed prefix kept. When X gives no
+clear answer to a post (a timeout, a 5xx, a lost id), the channel stops, marks the delivery
+`failed` with `threadAmbiguous`, and posts nothing more: it does not read the account and carry
+on, because the host must have a person reconcile the account and resubmit with the confirmed
+ids in `after`. A claim left by an attempt that died mid-request is treated the same way. A
+definite refusal by X, or by a picture check, also ends the thread as `failed`, with the prefix
+kept. `delete` takes down every post of the thread.
+
 Counting. `recent_count(account, query)` asks X how many posts matched a search
 query in the last seven days (`GET /2/tweets/counts/recent`, priced per request).
 It goes through the same guard as a post: refused when the host has paused the
@@ -64,6 +80,9 @@ from .base import Channel, Outcome
 LOGGER = logging.getLogger("caducus.notify.x")
 API = "https://api.x.com"
 NATIVE_IMAGE_UPLOAD_SUPPORTED = True
+# Papyrus reads this as it reads the flag above: threads may be turned on only when it is True.
+THREAD_SUPPORTED = True
+ALT_TEXT_LIMIT = 1000  # what X allows for a picture's alt text
 URL_IN_TEXT = re.compile(r"https?://\S+")
 
 
@@ -380,6 +399,8 @@ class XChannel(Channel):
         if account is None or content is None:
             return self._fail(delivery, "account unknown" if account is None else "content missing")
         item = content["items"][0]
+        if isinstance(item.get("thread"), Mapping):
+            return self._send_thread(delivery, account, item["thread"], current)
         text, match = item["text"], item.get("url") or item["text"]
         image_required = bool(item.get("imageRequired"))
         image = item.get("image") if image_required else None
@@ -443,16 +464,30 @@ class XChannel(Channel):
 
     def _upload_cover(self, delivery: Mapping[str, Any], account: ChannelAccount, image: Mapping[str, Any], price: Price) -> str:
         """Upload only the validator-pinned bytes. Any mismatch ends the attempt before create-post."""
+        raw = self._verified_image(
+            image, "required cover descriptor is invalid; no post was sent",
+            "cover image changed after validation or has an unsupported format; no post was sent",
+        )
+        return self._upload_image(delivery, account, raw, price, "cover", "No post was sent.")
+
+    def _verified_image(self, image: Mapping[str, Any], invalid: str, changed: str) -> bytes:
+        """Fetch the picture and check its bytes against the descriptor's digest, size and type."""
         url, digest, content_type, expected_size = image.get("url"), image.get("sha256"), image.get("contentType"), image.get("size")
         supported = {"image/jpeg", "image/png", "image/webp", "image/gif"}
         if (not isinstance(url, str) or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest)
                 or content_type not in supported or isinstance(expected_size, bool) or not isinstance(expected_size, int)
                 or expected_size < 1 or expected_size > 5_000_000):
-            raise XRefused("required cover descriptor is invalid; no post was sent")
+            raise XRefused(invalid)
         raw, fetched_type = self._media_fetcher.fetch(url, 5_000_000)
         if (len(raw) != expected_size or fetched_type.lower() != content_type or hashlib.sha256(raw).hexdigest() != digest.lower()
                 or not _image_signature_matches(content_type, raw)):
-            raise XRefused("cover image changed after validation or has an unsupported format; no post was sent")
+            raise XRefused(changed)
+        return raw
+
+    def _upload_image(
+        self, delivery: Mapping[str, Any], account: ChannelAccount, raw: bytes, price: Price, noun: str, consequence: str,
+    ) -> str:
+        """POST /2/media/upload, recording its price as soon as X may have billed it."""
         try:
             answer = self._api.call(account, "POST", "/2/media/upload", {
                 "media": base64.b64encode(raw).decode("ascii"), "media_category": "tweet_image",
@@ -464,17 +499,118 @@ class XChannel(Channel):
             raise
         except XRefused as error:
             if "403" in str(error) or "forbidden" in str(error).lower():
-                raise XRefused("X refused the cover upload; reconnect the account with media.write. No post was sent.") from None
+                raise XRefused("X refused the %s upload; reconnect the account with media.write. %s" % (noun, consequence)) from None
             raise
         media_id = (answer.get("data") or {}).get("id")
         if not isinstance(media_id, str) or not media_id:
             # The upload got a successful response. Charge it before refusing the incomplete answer.
             self._log.advance(delivery["eventId"], delivery["deliveryId"], "queued", charge=price)
             self._guard.charged(account, price)
-            raise UnknownOutcome("X accepted the cover upload but returned no media id")
+            raise UnknownOutcome("X accepted the %s upload but returned no media id" % noun)
         self._log.advance(delivery["eventId"], delivery["deliveryId"], "queued", charge=price)
         self._guard.charged(account, price)
         return media_id
+
+    # -- thread --------------------------------------------------------------
+
+    def _thread_ambiguous(self, delivery: Mapping[str, Any], reason: str) -> Outcome:
+        """X gave no clear answer for a post: stop, post nothing more, keep the claim, and say so."""
+        self._log.advance(delivery["eventId"], delivery["deliveryId"], "failed", reason=reason, thread_ambiguous=True)
+        emit(LOGGER, "x_thread_ambiguous", eventId=delivery["eventId"], deliveryId=delivery["deliveryId"])
+        return Outcome("failed", reason=reason)
+
+    def _send_thread(
+        self, delivery: Mapping[str, Any], account: ChannelAccount, thread: Mapping[str, Any], current: Mapping[str, Any],
+    ) -> Outcome:
+        event_id, delivery_id, pk = delivery["eventId"], delivery["deliveryId"], delivery["pk"]
+        posts: List[Mapping[str, Any]] = list(thread["posts"])
+        after: List[str] = list(thread.get("after") or [])
+        total, attempts = len(posts), current.get("attempts", 0) + 1
+        claimed = self._store.put_if_absent(
+            {"pk": pk, "sk": "CLAIM#" + delivery_id, "expiresAt": delivery["expiresAt"]}
+        )
+        if not claimed:
+            # An earlier attempt died with a request in flight, so one post may be at X unrecorded.
+            # Never read the account and carry on: a person reconciles it.
+            return self._thread_ambiguous(
+                delivery, "an earlier attempt was cut off mid-request; a person must read the account and resubmit with the confirmed posts"
+            )
+        self._log.advance(
+            event_id, delivery_id, "queued", attempts=attempts, thread_after=after,
+            provider_message_id=after[0] if after else None,
+        )
+        try:
+            pictures = self._verified_thread_pictures(posts, len(after))
+            confirmed = list(after)
+            for number in range(len(after), total):
+                text = posts[number]["text"]
+                post_price = self._prices.post_with_url if number == total - 1 or URL_IN_TEXT.search(text) else self._prices.post
+                upload_price = self._prices.media_upload if number in pictures else None
+                reason = self._guard.refusal(account, _sum_price(upload_price, post_price) if upload_price else post_price)
+                if reason:
+                    self._store.delete(pk, "CLAIM#" + delivery_id)
+                    self._log.advance(event_id, delivery_id, "refused", reason=reason)
+                    emit(LOGGER, "x_refused", eventId=event_id, deliveryId=delivery_id, reason=reason)
+                    return Outcome("failed", reason=reason)
+                payload: Dict[str, Any] = {"text": text}
+                if confirmed:
+                    payload["reply"] = {"in_reply_to_tweet_id": confirmed[-1]}
+                if upload_price is not None:
+                    try:
+                        media_id = self._upload_image(delivery, account, pictures[number], upload_price, "picture", "No more posts were made.")
+                        self._set_alt_text(account, media_id, posts[number]["media"]["alt"])
+                    except UnknownOutcome as error:
+                        # No post was attempted for this picture, so nothing can be duplicated.
+                        raise XRefused("no clear answer from X for the picture of post %d (%s); that post was not made" % (number + 1, error)) from None
+                    payload["media"] = {"media_ids": [media_id]}
+                try:
+                    answer = self._api.call(account, "POST", "/2/tweets", payload)
+                    post_id = (answer.get("data") or {}).get("id")
+                    if not isinstance(post_id, str) or not post_id:
+                        raise UnknownOutcome("X accepted the post but returned no id")
+                except UnknownOutcome as error:
+                    return self._thread_ambiguous(
+                        delivery, "no clear answer from X for post %d of %d (%s); a person must read the account" % (number + 1, total, error)
+                    )
+                confirmed.append(post_id)
+                self._log.advance(
+                    event_id, delivery_id, "queued", charge=post_price, thread_post=post_id,
+                    provider_message_id=post_id if not after and number == 0 else None,
+                )
+                self._guard.charged(account, post_price)
+            self._log.advance(event_id, delivery_id, "sent", provider_message_id=confirmed[0], attempts=attempts)
+            emit(LOGGER, "x_sent", eventId=event_id, deliveryId=delivery_id, postId=confirmed[0], posts=len(confirmed) - len(after))
+            return Outcome("sent", provider_message_id=confirmed[0])
+        except XRefused as error:
+            return self._fail(delivery, str(error))
+
+    def _verified_thread_pictures(self, posts: Sequence[Mapping[str, Any]], first: int) -> Dict[int, bytes]:
+        """Every picture still to post, fetched and checked before the first post goes out."""
+        pictures: Dict[int, bytes] = {}
+        for number in range(first, len(posts)):
+            media = posts[number].get("media")
+            if media is None:
+                continue
+            label = "thread picture %d" % (number + 1)
+            if not isinstance(media, Mapping):
+                raise XRefused("%s descriptor is invalid; nothing more was posted" % label)
+            alt = media.get("alt")
+            if not isinstance(alt, str) or not alt.strip() or len(alt) > ALT_TEXT_LIMIT:
+                raise XRefused("%s needs alt text of 1 to %d characters; nothing more was posted" % (label, ALT_TEXT_LIMIT))
+            if self._prices.media_upload is None:
+                raise XRefused("no configured price for picture upload; nothing more was posted")
+            pictures[number] = self._verified_image(
+                media, "%s descriptor is invalid; nothing more was posted" % label,
+                "%s changed after validation or has an unsupported format; nothing more was posted" % label,
+            )
+        return pictures
+
+    def _set_alt_text(self, account: ChannelAccount, media_id: str, alt: str) -> None:
+        """POST /2/media/metadata. A picture never goes out without its alt text."""
+        try:
+            self._api.call(account, "POST", "/2/media/metadata", {"id": media_id, "metadata": {"alt_text": {"text": alt}}})
+        except XRefused as error:
+            raise XRefused("X refused the alt text of the picture (%s); that post was not made" % error) from None
 
     # -- count ---------------------------------------------------------------
 
@@ -522,7 +658,9 @@ class XChannel(Channel):
         if account is None:
             return Outcome("failed", reason="account unknown")
         post_id = current["providerMessageId"]
-        answer = self._api.call(account, "DELETE", "/2/tweets/" + quote(post_id))
+        if "threadAfter" in current or "threadPosts" in current:
+            return self._delete_thread(current, account, post_id, by)
+        answer =self._api.call(account, "DELETE", "/2/tweets/" + quote(post_id))
         if not (answer.get("data") or {}).get("deleted"):
             raise XRefused("X did not confirm the delete")
         self._log.advance(
@@ -532,3 +670,22 @@ class XChannel(Channel):
         self._guard.charged(account, self._prices.delete)
         emit(LOGGER, "x_withdrawn", eventId=event_id, deliveryId=delivery_id, postId=post_id)
         return Outcome("withdrawn", provider_message_id=post_id)
+
+    def _delete_thread(self, current: Mapping[str, Any], account: ChannelAccount, lead: str, by: str) -> Outcome:
+        """Delete every post of the thread, the ones an earlier event confirmed included. Each
+        deletion is priced and recorded as it happens, so a repeat after a failure skips what is
+        already down."""
+        event_id, delivery_id = current["eventId"], current["deliveryId"]
+        for post_id in [*current.get("threadAfter", []), *current.get("threadPosts", [])]:
+            if post_id in (self._log.get(event_id, delivery_id) or {}).get("threadDeleted", []):
+                continue
+            answer = self._api.call(account, "DELETE", "/2/tweets/" + quote(post_id))
+            if not (answer.get("data") or {}).get("deleted"):
+                raise XRefused("X did not confirm the delete of post %s" % post_id)
+            self._log.advance(
+                event_id, delivery_id, current["status"], charge=self._prices.delete, thread_deleted=post_id,
+            )
+            self._guard.charged(account, self._prices.delete)
+        self._log.advance(event_id, delivery_id, "withdrawn", actor=by, reason="withdrawn by " + by)
+        emit(LOGGER, "x_withdrawn", eventId=event_id, deliveryId=delivery_id, postId=lead)
+        return Outcome("withdrawn", provider_message_id=lead)

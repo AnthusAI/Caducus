@@ -255,6 +255,13 @@ class FakeX:
     `script` is a list of steps consumed one per request, before normal
     behaviour: ("status", code, body, headers); ("hang",) to never answer; or
     ("post-then-hang",) to create the post and then not answer.
+
+    `post_script` maps the Nth create-post request (1-based, counted across the
+    whole run, so a thread's posts are 1, 2, 3...) to one of those steps, so a
+    test can make exactly one post of a thread fail or go unanswered. It is
+    consumed by create-post requests only, whatever else was asked in between.
+    Replies are recorded on the post as `reply` (the id it answers), and
+    `POST /2/media/metadata` records each alt text in `metadata`.
     """
 
     def __init__(self) -> None:
@@ -263,6 +270,10 @@ class FakeX:
         self.script: List[Any] = []
         self.counts: Dict[str, int] = {}  # search query -> posts in the last seven days
         self.uploads: List[Dict[str, Any]] = []
+        self.metadata: List[Dict[str, Any]] = []
+        self.order: List[Any] = []  # ("metadata", media id) and ("post", post id), as they happened
+        self.post_script: Dict[int, Any] = {}
+        self._post_requests = 0
         self.count_field = "total_post_count"  # X's docs also show total_tweet_count
         self._ids = itertools.count(1000)
         fake = self
@@ -289,6 +300,9 @@ class FakeX:
                      "authorization": self.headers.get("Authorization")}
                 )
                 step = fake.script.pop(0) if fake.script else None
+                if step is None and self.command == "POST" and self.path == "/2/tweets":
+                    fake._post_requests += 1
+                    step = fake.post_script.pop(fake._post_requests, None)
                 if step and step[0] == "status":
                     return self._answer(step[1], step[2], step[3])
                 if step and step[0] == "hang":
@@ -298,9 +312,17 @@ class FakeX:
                     upload_id = str(next(fake._ids))
                     fake.uploads.append({"id": upload_id, "bytes": raw, "category": body["media_category"]})
                     return self._answer(200, {"data": {"id": upload_id}})
+                if self.command == "POST" and self.path == "/2/media/metadata":
+                    alt = ((body.get("metadata") or {}).get("alt_text") or {}).get("text")
+                    fake.metadata.append({"id": body["id"], "alt": alt})
+                    fake.order.append(("metadata", body["id"]))
+                    return self._answer(200, {"data": {"id": body["id"]}})
                 if self.command == "POST" and self.path == "/2/tweets":
                     post = {"id": str(next(fake._ids)), "text": body["text"], "media": body.get("media")}
+                    if body.get("reply"):
+                        post["reply"] = body["reply"]["in_reply_to_tweet_id"]
                     fake.posts.append(post)
+                    fake.order.append(("post", post["id"]))
                     if step and step[0] == "post-then-hang":
                         return time.sleep(1)
                     return self._answer(201, {"data": post})
@@ -391,6 +413,22 @@ class XWorld(World):
         facts["imageRequired"] = image_required
         if image is not None:
             facts["image"] = dict(image)
+        return self.router.handle_detail(
+            {
+                "schema": 1, "eventId": event_id, "kind": "story.announce",
+                "product": "papyrus", "site": "mom", "occurredAt": "2026-11-04T12:00:00Z",
+                "severity": "info", "facts": facts, "audience": account or self.account.key,
+            }
+        )
+
+    def announce_thread(self, event_id: str, thread: Mapping[str, Any], account: Optional[str] = None):  # type: ignore[no-untyped-def]
+        """The event Papyrus sends for a thread: the lead is `facts.text`, the posts and the confirmed ids are `facts.thread`."""
+        posts = thread.get("posts") or []
+        lead = posts[0].get("text") if posts and isinstance(posts[0], Mapping) else None
+        facts: Dict[str, Any] = {
+            "title": "A Story", "thread": dict(thread), "text": lead if isinstance(lead, str) else "A Story",
+            "url": "https://example.com/s/story",
+        }
         return self.router.handle_detail(
             {
                 "schema": 1, "eventId": event_id, "kind": "story.announce",

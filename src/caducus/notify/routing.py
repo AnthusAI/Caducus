@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from .catalog import Catalog
 from .cloudwatch import KIND as ALARM_KIND
@@ -53,6 +53,31 @@ class Result:
     outcome: str  # accepted | duplicate | refused
     reason: str = ""
     deliveries: List[Dict[str, Any]] = field(default_factory=list)
+
+
+def _thread_of(value: Any) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """The thread of a broadcast as `{posts, after}`, or why it is not one. Only the shape is
+    checked here; the X channel checks each picture when it sends."""
+    if not isinstance(value, Mapping):
+        return None, "thread must be an object"
+    posts = value.get("posts")
+    if not isinstance(posts, list) or not posts:
+        return None, "thread.posts must be a non-empty list"
+    clean: List[Dict[str, Any]] = []
+    for post in posts:
+        text = post.get("text") if isinstance(post, Mapping) else None
+        if not isinstance(text, str) or not text.strip():
+            return None, "every thread post needs text"
+        media = post.get("media")
+        if media is not None and not isinstance(media, Mapping):
+            return None, "thread post media must be an object or null"
+        clean.append({"text": text, "media": dict(media) if media else None})
+    after = value.get("after", [])
+    if not isinstance(after, list) or any(not isinstance(i, str) or not i for i in after) or len(set(after)) != len(after):
+        return None, "thread.after must be a list of distinct post ids"
+    if len(after) >= len(clean):
+        return None, "thread.after must be shorter than thread.posts"
+    return {"posts": clean, "after": list(after)}, None
 
 
 class Router:
@@ -254,8 +279,21 @@ class Router:
                 product=event.product, site=event.site, reason="no audience",
             )
             return Result("refused", "no audience", [row])
+        thread = event.facts.get("thread")
+        if thread is not None:
+            thread, problem = _thread_of(thread)
+            if problem:
+                reason = "invalid event: " + problem
+                row = self._refuse(
+                    event_id=event.event_id, kind=kind.name, klass=kind.klass,
+                    product=event.product, site=event.site, reason=reason,
+                )
+                return Result("refused", reason, [row])
         image_required = event.facts.get("imageRequired") is True
         item = {"text": text, "url": event.facts.get("url", ""), "imageRequired": image_required}
+        if thread is not None:
+            # An ordered thread: the posts still to make and the ids already confirmed.
+            item["thread"] = thread
         if image_required:
             # Keep only a small validated descriptor in the queue payload; image bytes
             # are fetched and hash-checked by the X sender and never copied through SQS.

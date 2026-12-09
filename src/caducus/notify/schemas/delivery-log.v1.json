@@ -41,6 +41,10 @@
     "costNote": { "type": "string", "description": "Where the prices applied came from, as the host stated them, for example the price list and its date." },
     "withdrawnAt": { "type": "string", "format": "date-time" },
     "withdrawnBy": { "type": "string", "description": "Who withdrew the post, as the host named them." },
+    "threadPosts": { "type": "array", "items": { "type": "string" }, "description": "A thread: the ids of the posts this event confirmed at X, in order. providerMessageId stays the lead post of the whole thread." },
+    "threadAfter": { "type": "array", "items": { "type": "string" }, "description": "A thread: the ids the host had already confirmed before this event, which this event continued after and never posted again." },
+    "threadAmbiguous": { "type": "boolean", "description": "A thread: X gave no clear answer for a post, so the channel stopped and posted nothing more. A person reads the account and the host resubmits with the confirmed ids." },
+    "threadDeleted": { "type": "array", "items": { "type": "string" }, "description": "A thread: the ids of the posts already taken down, so a repeated withdrawal skips them." },
     "version": { "type": "integer" }
   },
   "additionalProperties": false
