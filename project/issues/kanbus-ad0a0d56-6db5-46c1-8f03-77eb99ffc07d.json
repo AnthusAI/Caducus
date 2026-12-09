@@ -3,7 +3,7 @@
   "title": "Route an event to people and channels",
   "description": "**Reworked 2026-11-04:** Ryan reversed the architecture. No new AWS account and no central service; see docs/notifications-plan.md in AnthusAI/Caducus.\n\n**Milestone:** M1, first slice\n\n**Goal.** As the package, I turn one accepted event into one queued delivery per person and channel. First host: the operator piece, with operators from its SSM parameter.\n\n**Build.**\n- `routing.py`, `handlers/router.py`; queue names come from the host's environment. Host's SQS uses maximum concurrency rather than reserved concurrency only if needed.\n- Conditional put on `EVENT#<eventId>` / `META` for dedupe. `channels/base.py` defines `Channel.send(delivery) -> Outcome`.\n- Open from PR #5: if the router dies after the dedupe write and before queuing, a redelivery is dropped. Mark events as routed.\n\n**Acceptance.**\nUnit and behave tests; a redelivered SQS message makes no second delivery.\n\n**Depends on:** kanbus-6eb0c5, kanbus-53a88d\n\n**Specification.**\n```gherkin\nFeature: Routing\n  Scenario: An operator event reaches each operator once\n    Given two operators are configured\n    When an operator event arrives twice\n    Then each operator has exactly one queued email delivery\n\n  Scenario: A kind with no audience is visible\n    Given no operators are configured\n    When an operator event arrives\n    Then the delivery log records \"refused\" with the reason \"no audience\"\n```",
   "type": "story",
-  "status": "in_progress",
+  "status": "closed",
   "priority": 0,
   "assignee": null,
   "creator": null,
@@ -28,11 +28,18 @@
       "text": "Built in PR #5: Router, operator directory interface (SSM-backed), queues, Channel interface, SQS handlers, wiring.py. Known limit: a crash after the dedupe write and before queuing drops the SQS redelivery as a duplicate. Specs routing.feature.",
       "created_at": "2026-11-04T17:16:18.212046Z",
       "comment_type": "default"
+    },
+    {
+      "id": "2f3d69cc-4652-4ae5-8c53-2b2dd6ee96f8",
+      "author": "home",
+      "text": "WIP audit 2026-12-09: DONE. Code: routing.py, handlers/router.py, channels/base.py, wiring.py. The open limit (crash after the dedupe write drops the redelivery) is resolved: routing.py records a FANOUT row under EVENT#<id> and a redelivery resumes it. Spec: features/notifications/routing.feature (each operator once, no audience refused, redelivered message makes no second delivery); tests/notify/test_pipeline.py (redelivery cannot create a second delivery). Released in 0.7.0; Papyrus uses routing.",
+      "created_at": "2026-12-09T17:54:17.682754Z",
+      "comment_type": "default"
     }
   ],
   "created_at": "2026-11-04T13:14:29.197635Z",
-  "updated_at": "2026-11-04T17:16:18.212234Z",
-  "closed_at": null,
+  "updated_at": "2026-12-09T17:54:17.688815Z",
+  "closed_at": "2026-12-09T17:54:17.688787Z",
   "right_now_summary": null,
   "right_now_updated_at": null,
   "custom": {}

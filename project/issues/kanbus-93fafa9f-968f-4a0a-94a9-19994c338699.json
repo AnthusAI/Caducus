@@ -3,7 +3,7 @@
   "title": "Define the Caducus MVP PR FAQ",
   "description": "",
   "type": "task",
-  "status": "in_progress",
+  "status": "open",
   "priority": 2,
   "assignee": null,
   "creator": null,
@@ -15,17 +15,28 @@
       "id": "2a3b5982-dd5f-4ad8-a7d5-b826f61bc59f",
       "author": "ryan",
       "text": "Starting the README rewrite to capture the current public-facing product definition: overview, how it works, CLI-first MVP, architecture, and roadmap while Biblicus reinforcement memory is still being engineered.",
-      "created_at": "2026-03-14T16:34:48.030068Z"
+      "created_at": "2026-03-14T16:34:48.030068Z",
+      "comment_type": "default"
     },
     {
       "id": "fd1b85c3-b191-402f-80b0-6d899d17bd82",
       "author": "ryan",
       "text": "Updated README.md from a one-line placeholder into a public-facing overview covering the product purpose, why it exists, how it works, the CLI-first MVP, Caducus/Virtuus/Biblicus responsibilities, roadmap, and the outside-in repository direction.",
-      "created_at": "2026-03-14T16:35:30.546279Z"
+      "created_at": "2026-03-14T16:35:30.546279Z",
+      "comment_type": "default"
+    },
+    {
+      "id": "64d92ee1-5d5f-4b10-b9fe-66cf12476d26",
+      "author": "home",
+      "text": "WIP audit 2026-12-09: PARTLY DONE, set back to open (no work since March 2026). Exists: README.md rewritten as a public-facing overview (purpose, how it works, CLI-first MVP, Caducus/Virtuus/Biblicus responsibilities, roadmap). Missing: an actual PR FAQ (press release plus customer and internal FAQ); no doc under docs/ or README section has that form. Either write it or close as superseded by the README if Ryan prefers.",
+      "created_at": "2026-12-09T17:54:17.894390Z",
+      "comment_type": "default"
     }
   ],
   "created_at": "2026-03-14T16:23:32.637211Z",
-  "updated_at": "2026-03-14T16:35:30.546279Z",
+  "updated_at": "2026-12-09T17:54:17.909724Z",
   "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
   "custom": {}
 }
