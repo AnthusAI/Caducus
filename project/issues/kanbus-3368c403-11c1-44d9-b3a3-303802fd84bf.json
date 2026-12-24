@@ -3,7 +3,7 @@
   "title": "Collect logs and surface memory topics end to end",
   "description": "",
   "type": "story",
-  "status": "in_progress",
+  "status": "closed",
   "priority": 2,
   "assignee": null,
   "creator": null,
@@ -15,29 +15,42 @@
       "id": "5a219879-fda9-4126-a27c-cf9c15fecc4c",
       "author": "ryan",
       "text": "As an operator, I want Caducus to collect logs and surface semantic memory topics from them, so that I can see what patterns and anomalies matter now without manually reading raw log streams.\n\nFeature: End-to-end log analysis into memory topics\n  Scenario: Collect logs and analyze one group end to end\n    Given a Caducus configuration that enables a log collector\n    And the collector is configured to derive canonical events with id, timestamp, source, group_id, text, and metadata\n    And the Caducus configuration contains a biblicus subtree for reinforcement memory settings\n    When I run Caducus to collect events and analyze one group_id\n    Then Caducus writes canonical event records for the collected logs\n    And Caducus maps those events to Biblicus TimestampedText records\n    And Caducus invokes Biblicus ReinforcementMemory.ingest and analyze for that group_id\n    And Caducus shows structured memory topics including label, memory_tier, lifecycle_tier, member_count, and root_cause when present\n\n  Scenario: Use collected logs as the source of truth for analysis\n    Given canonical event records already exist for a group_id\n    When I run Caducus analysis for that group_id\n    Then Caducus reads the canonical events as the source of truth\n    And Biblicus analysis state is treated as derived and reproducible\n\n  Scenario: Preserve source metadata while clustering on text\n    Given a collected log event contains additional source-specific fields\n    When Caducus stores the canonical event and sends it to Biblicus\n    Then Caducus uses event.text as the clustering text\n    And Caducus preserves the additional source fields in metadata",
-      "created_at": "2026-03-15T20:25:02.986129Z"
+      "created_at": "2026-03-15T20:25:02.986129Z",
+      "comment_type": "default"
     },
     {
       "id": "0033f84e-8158-44c3-a1d0-308264029579",
       "author": "ryan",
       "text": "Executable Gherkin for demo-first vertical slice added in features/demo_vertical_slice.feature: (1) full demo run from local file -> canonical events -> Biblicus analyze -> CLI topics, (2) demo ingest only writes canonical events, (3) analyze reads from stored events and outputs stable topic shape.",
-      "created_at": "2026-03-15T22:49:40.554772Z"
+      "created_at": "2026-03-15T22:49:40.554772Z",
+      "comment_type": "default"
     },
     {
       "id": "a123eb30-7f11-4a19-9a07-8013104e012e",
       "author": "ryan",
       "text": "Running the first real end-to-end HDFS demo on downloaded data. Goal: verify ingest, group discovery, and Biblicus analysis on a real component-derived group_id instead of only the tiny fixture/tests.",
-      "created_at": "2026-03-15T23:14:29.695215Z"
+      "created_at": "2026-03-15T23:14:29.695215Z",
+      "comment_type": "default"
     },
     {
       "id": "8da44b6f-6cb3-4a23-a05a-40f4007ba4f2",
       "author": "ryan",
       "text": "Real end-to-end demo executed successfully on downloaded HDFS_v1 data. Steps run: download 1000 rows to /tmp, ingest into Caducus storage, list discovered groups, analyze exact group_id 'hdfs-demo:dfs.DataNode'. Result: analysis completed with exit code 0 and produced topic output for 768 texts. One shell quoting pitfall was observed: component names containing '$' must be single-quoted in the shell.",
-      "created_at": "2026-03-15T23:15:16.746335Z"
+      "created_at": "2026-03-15T23:15:16.746335Z",
+      "comment_type": "default"
+    },
+    {
+      "id": "3a9434f5-4aaf-4ea9-8714-e293d24cfcd6",
+      "author": "home",
+      "text": "WIP audit 2026-12-09: DONE as written. Demo ingest, run, analyze and groups write canonical events (src/caducus/storage.py), map them to Biblicus (biblicus_adapter.py: label, memory_tier as weight, lifecycle_tier as temporal, root_cause, member count) and keep source metadata. Spec: features/demo_vertical_slice.feature (6 scenarios) and configured_demo_story.feature, with tests/test_demo_slice.py. Real HDFS run recorded in comments. Not covered and not part of this story: the CloudWatch Logs and SQS DLQ collectors named in the epic kanbus-03a92b, which stays open.",
+      "created_at": "2026-12-09T17:54:17.867309Z",
+      "comment_type": "default"
     }
   ],
   "created_at": "2026-03-15T20:24:42.285242Z",
-  "updated_at": "2026-03-15T23:15:16.746335Z",
-  "closed_at": null,
+  "updated_at": "2026-12-09T17:54:17.877851Z",
+  "closed_at": "2026-12-09T17:54:17.877828Z",
+  "right_now_summary": null,
+  "right_now_updated_at": null,
   "custom": {}
 }

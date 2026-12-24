@@ -3,7 +3,7 @@
   "title": "Publish the notify package to PyPI: no infrastructure in this repo",
   "description": "**Reworked 2026-11-04:** Ryan reversed the architecture. No new AWS account and no central service; see docs/notifications-plan.md in AnthusAI/Caducus.\n\n**Milestone:** M1, first slice\n\n**Goal.** Caducus is a dependency, so 'deployed' here means published. Each host pins an exact version. This repo holds no AWS account, CDK or OIDC deploy.\n\n**Build.**\n- Keep `src/caducus/notify/`, standard library plus boto3, lazily imported.\n- `pyproject.toml`: move `PyYAML` and `virtuus` from base dependencies to a `radar` extra, so a Lambda takes the package with no Rust wheel. `notify` extra: boto3.\n- Package data: `src/caducus/notify/schemas/*.json` and the base kinds as JSON, in the wheel. Hosts add their own kinds and alarm catalog from their own repos.\n- `release.yml`: fix the install line the same way as `ci.yml`, or nothing releases: the last run failed and PyPI still has only 0.1.0 while tags reach v0.1.4. Use trusted publishing once Ryan sets it up (PPY-d21c7f), dropping `password`.\n- Merging to main publishes; site and stack deploys stay in Papyrus.\n\n**Acceptance.**\n`pip install caducus[notify]==<new>` in a clean venv, then `from caducus.notify import handlers` works with no PyYAML or virtuus; the wheel holds schemas and base kinds.\n\n**Related:** PPY-d21c7f, PPY-e92c8e, PPY-44721a",
   "type": "task",
-  "status": "in_progress",
+  "status": "closed",
   "priority": 0,
   "assignee": null,
   "creator": null,
@@ -26,11 +26,18 @@
       "text": "Native X cover code in Caducus #26 is on develop. It has no conventional feat commit, so the release workflow would not version it. Document the public contract and add the feature marker before promoting the package. Papyrus PPY-a1aaf6 tracks the consumer rollout.",
       "created_at": "2026-12-08T11:24:54.245336Z",
       "comment_type": "default"
+    },
+    {
+      "id": "0175156b-01c4-40e6-b6de-79150a7afef7",
+      "author": "home",
+      "text": "WIP audit 2026-12-09: DONE. Package builds and ships schemas and base kinds as package data (pyproject [tool.setuptools.package-data] caducus.notify; the PyPI wheel caducus-0.7.0 holds notify/schemas/delivery-log.v1.json, notification-event.v1.json and notify/data/notification-kinds.json). PyYAML and virtuus are in the radar extra; base dependencies are empty; notify extra is boto3 and dnspython. release.yml publishes with OIDC trusted publishing (environment pypi, id-token: write, no password). PyPI has 0.2.0 through 0.7.0; tags v0.1.0..v0.7.0; the Release workflow on main succeeded for PR #31 (2026-12-09). Papyrus pins caducus[notify]==0.7.0. The X cover contract follow-up (d41b78) shipped in 0.7.0 via #26 and #30.",
+      "created_at": "2026-12-09T17:54:17.473302Z",
+      "comment_type": "default"
     }
   ],
   "created_at": "2026-11-04T13:14:29.167339Z",
-  "updated_at": "2026-12-08T11:24:54.245559Z",
-  "closed_at": null,
+  "updated_at": "2026-12-09T17:54:17.514526Z",
+  "closed_at": "2026-12-09T17:54:17.514197Z",
   "right_now_summary": null,
   "right_now_updated_at": null,
   "custom": {}

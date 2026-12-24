@@ -3,7 +3,7 @@
   "title": "The delivery log: what was sent, to whom, on which channel, what happened",
   "description": "**Milestone:** M1, first slice\n\n**Goal.** As an operator, I can answer 'did this reach them, and if not why' from one record. Ryan requires this schema early.\n\n**Build.**\n- `schemas/delivery-log.v1.json`, `src/caducus/notify/delivery_log.py`.\n- One row per delivery: `pk=EVENT#<eventId>`, `sk=DELIVERY#<deliveryId>`; GSI `byRecipient` (`recipientKey`, `queuedAt`).\n- Fields: `deliveryId`, `eventId`, `kind`, `class`, `product`, `site`, `recipientKey` (a pseudonym, see below), `channel`, `destinationMask` (`r***@example.com`), `status`, `reason`, `providerMessageId`, `attempts`, `groupId`, `incidentKey`, `queuedAt`, `sentAt`, `finalAt`, `ackRequested`, `ackAt`, `expiresAt`.\n- `recipientKey`: an HMAC of the address, or a Person or site-subject reference. Addresses live only in the recipient row and are never logged. Status precedence, so out-of-order provider events cannot undo a worse result: queued < sent < delivered < delayed < bounced, complained, rejected, failed; `suppressed`, `skipped_preference`, `grouped`, `refused`, `dead_lettered` are terminal. Ported from the rule in Papyrus `src/papyrus_content/newsletter/events.py`.\n- Retention by `expiresAt`, set from one setting (see the retention decision in the plan). Structured CloudWatch logs carry ids and statuses only.\n\n**Acceptance.**\nEvery status transition table-tested; a test scans emitted log lines for address-shaped strings.\n\n**Depends on:** kanbus-9cc7ec\n\n**Specification.**\n```gherkin\nFeature: Delivery log\n  Scenario: A send is recorded from queue to delivery\n    Given a notification is queued for a person by email\n    When it is sent and the provider reports delivery\n    Then the log shows the kind, the channel, a masked address, the provider id and \"delivered\"\n\n  Scenario: A late delivery report does not hide a bounce\n    Given a delivery is recorded as \"bounced\"\n    When a \"delivered\" report for it arrives afterwards\n    Then the delivery stays \"bounced\"\n\n  Scenario: Choosing not to send is recorded too\n    Given a person turned this kind off\n    When an event of this kind is routed\n    Then the log shows \"skipped_preference\" for that person\n```",
   "type": "story",
-  "status": "in_progress",
+  "status": "closed",
   "priority": 0,
   "assignee": null,
   "creator": null,
@@ -24,11 +24,18 @@
       "text": "Built in PR #5: delivery log schema (package data), delivery_log.py, store interface with MemoryStore and DynamoStore (moto-tested). Status precedence table-tested; log lines refuse addresses; retention is one setting (90 days). Specs delivery_log.feature.",
       "created_at": "2026-11-04T17:16:18.199349Z",
       "comment_type": "default"
+    },
+    {
+      "id": "cc441764-3789-4a3b-9d24-b00e8c7ca5e4",
+      "author": "home",
+      "text": "WIP audit 2026-12-09: DONE. Code: delivery_log.py, logs.py, store.py, schemas/delivery-log.v1.json. Spec: features/notifications/delivery_log.feature (send recorded to delivery, late delivered does not hide bounce, skipped_preference recorded, log never holds an address, cost and withdrawal rules); tests/notify/test_delivery_log.py and test_store.py (moto DynamoDB). Released in 0.7.0; Papyrus uses the delivery log.",
+      "created_at": "2026-12-09T17:54:17.757707Z",
+      "comment_type": "default"
     }
   ],
   "created_at": "2026-11-04T13:14:29.187593Z",
-  "updated_at": "2026-11-04T17:16:18.199535Z",
-  "closed_at": null,
+  "updated_at": "2026-12-09T17:54:17.767730Z",
+  "closed_at": "2026-12-09T17:54:17.767704Z",
   "right_now_summary": null,
   "right_now_updated_at": null,
   "custom": {}

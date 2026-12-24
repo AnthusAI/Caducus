@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "event_id": "22d85ce0-d4c6-46e4-a5a8-a41120d793e3",
+  "issue_id": "kanbus-93fafa9f-968f-4a0a-94a9-19994c338699",
+  "event_type": "state_transition",
+  "occurred_at": "2026-12-09T17:54:17.909Z",
+  "actor_id": "home",
+  "payload": {
+    "from_status": "in_progress",
+    "to_status": "open"
+  }
+}

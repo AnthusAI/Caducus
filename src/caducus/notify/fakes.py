@@ -16,7 +16,8 @@ from urllib.parse import parse_qs, urlparse
 
 from .catalog import catalog_from_mapping
 from .channels.email import EmailChannel, Mailer, Throttled
-from .channels.x import Guard, PriceTable, TokenProvider, UrllibHttp, XChannel
+from .channels.linkedin import LinkedInChannel
+from .channels.x import Guard, Http, HttpResponse, PriceTable, TokenProvider, UrllibHttp, XChannel
 from .delivery_log import DeliveryLog
 from .directory import ChannelAccount, StaticDirectory, account_key
 from .files import load_mapping
@@ -443,6 +444,96 @@ class XWorld(World):
 
     def close(self) -> None:
         self.x_server.close()
+
+
+LINKEDIN_PAGE_URN = "urn:li:organization:5515715"
+LINKEDIN_TOKEN = "linkedin-test-token"
+LINKEDIN_API_VERSION = "202601"
+
+
+class FakeLinkedInHttp(Http):
+    """LinkedIn's API answered in memory: each request is recorded, `script` steps are consumed first
+    (("status", code, body, headers), or ("silent",) to give no answer), and a post gets the next id."""
+
+    def __init__(self) -> None:
+        self.requests: List[Dict[str, Any]] = []
+        self.script: List[Any] = []
+        self.created_posts: List[Dict[str, Any]] = []
+        self.deleted: List[str] = []
+        self.uploaded: List[bytes] = []
+        self._ids = itertools.count(7000)
+
+    def request(self, method, url, headers, body):  # type: ignore[no-untyped-def]
+        parsed = json.loads(body) if body and headers.get("Content-Type") == "application/json" else None
+        self.requests.append({"method": method, "url": url, "headers": dict(headers), "body": parsed})
+        step = self.script.pop(0) if self.script else None
+        if step and step[0] == "silent":
+            raise OSError("timed out")
+        if step and step[0] == "status":
+            return HttpResponse(step[1], {k.lower(): v for k, v in step[3].items()}, json.dumps(step[2]).encode("utf-8"))
+        if method == "POST" and url.endswith("/rest/posts"):
+            self.created_posts.append(parsed)
+            return HttpResponse(201, {"x-restli-id": "urn:li:share:%d" % next(self._ids)}, b"")
+        if method == "POST" and url.endswith("/rest/images?action=initializeUpload"):
+            return HttpResponse(
+                200, {}, json.dumps({"value": {"uploadUrl": "https://uploads.linkedin.example/put/1", "image": "urn:li:image:C4D22AQ"}}).encode("utf-8"),
+            )
+        if method == "PUT":
+            self.uploaded.append(body or b"")
+            return HttpResponse(201, {}, b"")
+        if method == "DELETE":
+            self.deleted.append(url.rsplit("/", 1)[1])
+            return HttpResponse(204, {}, b"")
+        return HttpResponse(404, {}, b"{}")
+
+
+class FakeLinkedInTokens(TokenProvider):
+    def access_token(self, account: ChannelAccount) -> str:
+        return LINKEDIN_TOKEN
+
+
+class LinkedInWorld(World):
+    """The World plus a connected LinkedIn company page, a fake LinkedIn API and the linkedin channel."""
+
+    def __init__(self) -> None:
+        self.account = ChannelAccount(
+            key=account_key("linkedin", "5515715"), address="Example Publication",
+            channel="linkedin", external_id=LINKEDIN_PAGE_URN,
+        )
+        super().__init__(
+            accounts=[self.account],
+            extra_kinds=[Kind(name="story.announce", klass="broadcast", default_on=True, channels=("linkedin",))],
+        )
+        self.linkedin_server = FakeLinkedInHttp()
+        self.guard = FakeGuard()
+        self.linkedin = LinkedInChannel(
+            self.store, self.log, self.directory,
+            tokens=FakeLinkedInTokens(), guard=self.guard, clock=self.clock, http=self.linkedin_server,
+            api_version=LINKEDIN_API_VERSION,
+        )
+
+    def announce(self, event_id: str, text: Optional[str], url: str = "", title: str = "A Story",
+                 description: str = "", image: Optional[Mapping[str, Any]] = None, image_required: bool = False):  # type: ignore[no-untyped-def]
+        facts: Dict[str, Any] = {"title": title, "imageRequired": image_required}
+        if text is not None:
+            facts["text"] = text
+        if url:
+            facts["url"] = url
+        if description:
+            facts["description"] = description
+        if image is not None:
+            facts["image"] = dict(image)
+        return self.router.handle_detail(
+            {
+                "schema": 1, "eventId": event_id, "kind": "story.announce",
+                "product": "papyrus", "site": "mom", "occurredAt": "2026-11-04T12:00:00Z",
+                "severity": "info", "facts": facts, "audience": self.account.key,
+            }
+        )
+
+    def queued_row(self, event_id: str) -> Dict[str, Any]:
+        (row,) = self.log.for_event(event_id)
+        return row
 
 
 class FakeLinks:
