@@ -291,6 +291,9 @@ class Router:
                 return Result("refused", reason, [row])
         image_required = event.facts.get("imageRequired") is True
         item = {"text": text, "url": event.facts.get("url", ""), "imageRequired": image_required}
+        for card_field in ("title", "description"):
+            if isinstance(event.facts.get(card_field), str) and event.facts[card_field].strip():
+                item[card_field] = event.facts[card_field]
         if thread is not None:
             # An ordered thread: the posts still to make and the ids already confirmed.
             item["thread"] = thread

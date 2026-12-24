@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "event_id": "dd150a19-4981-4ed9-a77c-be1b85742803",
+  "issue_id": "kanbus-cb2d9189-073d-4067-b468-2f0b2093e872",
+  "event_type": "issue_created",
+  "occurred_at": "2026-12-24T05:21:16.710Z",
+  "actor_id": "unknown",
+  "payload": {
+    "title": "LinkedIn channel: post a Story to a company page or member with a link card",
+    "description": "Caducus LinkedIn channel (Posts API, Images API for the card thumbnail, delete). Papyrus PPY-48030e announces Stories through it.",
+    "issue_type": "task",
+    "status": "open",
+    "priority": 2,
+    "assignee": null,
+    "parent": null,
+    "labels": []
+  }
+}
