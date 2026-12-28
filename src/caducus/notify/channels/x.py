@@ -660,16 +660,38 @@ class XChannel(Channel):
         post_id = current["providerMessageId"]
         if "threadAfter" in current or "threadPosts" in current:
             return self._delete_thread(current, account, post_id, by)
-        answer =self._api.call(account, "DELETE", "/2/tweets/" + quote(post_id))
-        if not (answer.get("data") or {}).get("deleted"):
-            raise XRefused("X did not confirm the delete")
+        deleted_now = self._delete_post_or_find_it_gone(account, post_id)
         self._log.advance(
-            event_id, delivery_id, "withdrawn", actor=by, charge=self._prices.delete,
-            reason="withdrawn by " + by,
+            event_id, delivery_id, "withdrawn", actor=by, charge=self._prices.delete if deleted_now else None,
+            reason="withdrawn by " + by + ("" if deleted_now else "; the post was already gone at X"),
         )
-        self._guard.charged(account, self._prices.delete)
+        if deleted_now:
+            self._guard.charged(account, self._prices.delete)
         emit(LOGGER, "x_withdrawn", eventId=event_id, deliveryId=delivery_id, postId=post_id)
         return Outcome("withdrawn", provider_message_id=post_id)
+
+    def _delete_post_or_find_it_gone(self, account: ChannelAccount, post_id: str) -> bool:
+        """True when this call deleted the post, False when X shows it was already gone (deleted by hand). Any other answer from X raises `XRefused`, so the delete is not recorded."""
+        path = "/2/tweets/" + quote(post_id)
+        try:
+            answer = self._api.call(account, "DELETE", path)
+        except XRefused as refusal:
+            if not str(refusal).startswith("404"):
+                raise
+            return False
+        if (answer.get("data") or {}).get("deleted"):
+            return True
+        try:
+            found = self._api.call(account, "GET", path)
+        except XRefused as refusal:
+            if str(refusal).startswith("404"):
+                return False
+            raise
+        if not found.get("data") and any(
+            (item.get("title") or "").lower() == "not found error" for item in found.get("errors") or []
+        ):
+            return False
+        raise XRefused("X did not confirm the delete of post %s" % post_id)
 
     def _delete_thread(self, current: Mapping[str, Any], account: ChannelAccount, lead: str, by: str) -> Outcome:
         """Delete every post of the thread, the ones an earlier event confirmed included. Each
@@ -679,13 +701,12 @@ class XChannel(Channel):
         for post_id in [*current.get("threadAfter", []), *current.get("threadPosts", [])]:
             if post_id in (self._log.get(event_id, delivery_id) or {}).get("threadDeleted", []):
                 continue
-            answer = self._api.call(account, "DELETE", "/2/tweets/" + quote(post_id))
-            if not (answer.get("data") or {}).get("deleted"):
-                raise XRefused("X did not confirm the delete of post %s" % post_id)
+            deleted_now = self._delete_post_or_find_it_gone(account, post_id)
             self._log.advance(
-                event_id, delivery_id, current["status"], charge=self._prices.delete, thread_deleted=post_id,
+                event_id, delivery_id, current["status"], charge=self._prices.delete if deleted_now else None, thread_deleted=post_id,
             )
-            self._guard.charged(account, self._prices.delete)
+            if deleted_now:
+                self._guard.charged(account, self._prices.delete)
         self._log.advance(event_id, delivery_id, "withdrawn", actor=by, reason="withdrawn by " + by)
         emit(LOGGER, "x_withdrawn", eventId=event_id, deliveryId=delivery_id, postId=lead)
         return Outcome("withdrawn", provider_message_id=lead)
