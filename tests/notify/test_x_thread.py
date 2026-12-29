@@ -153,3 +153,38 @@ def test_a_single_post_is_unchanged_by_threads(world):
     assert world.x.send(row).status == "sent"
     after = world.queued_row("e1")
     assert not any(key.startswith("thread") for key in after)
+
+
+def test_a_delete_answer_without_confirmation_counts_as_gone_when_a_get_says_not_found(world):
+    send(world, "e1", thread(1))
+    world.x_server.script.extend([("status", 200, {"data": {"deleted": False}}, {}),
+                                  ("status", 200, {"errors": [{"title": "Not Found Error"}]}, {})])
+    assert world.x.delete(world.queued_row("e1"), by="editor").status == "withdrawn"
+    assert [r["method"] for r in world.x_server.requests][-2:] == ["DELETE", "GET"]
+
+
+def test_a_delete_answer_without_confirmation_still_raises_when_the_post_is_there(world):
+    send(world, "e1", thread(1))
+    world.x_server.script.extend([("status", 200, {"data": {"deleted": False}}, {}),
+                                  ("status", 200, {"data": {"id": "1"}}, {})])
+    with pytest.raises(XRefused):
+        world.x.delete(world.queued_row("e1"), by="editor")
+    assert world.queued_row("e1")["status"] == "sent"
+
+
+def test_any_other_error_on_delete_still_raises(world):
+    send(world, "e1", thread(1))
+    world.x_server.script.append(("status", 403, {"title": "Forbidden"}, {}))
+    with pytest.raises(XRefused):
+        world.x.delete(world.queued_row("e1"), by="editor")
+    assert world.queued_row("e1")["status"] == "sent"
+
+
+def test_a_thread_withdrawal_carries_on_past_a_post_already_gone(world):
+    send(world, "e1", thread(3))
+    ids = [p["id"] for p in world.x_server.posts]
+    world.x_server.script.append(("status", 404, {"title": "Not Found"}, {}))
+    assert world.x.delete(world.queued_row("e1"), by="editor").status == "withdrawn"
+    deletes = [r["path"] for r in world.x_server.requests if r["method"] == "DELETE"]
+    assert deletes == ["/2/tweets/" + i for i in ids]
+    assert world.queued_row("e1")["threadDeleted"] == ids
