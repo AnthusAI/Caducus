@@ -87,6 +87,16 @@ def test_delete_is_idempotent_and_needs_a_post(world):
     assert world.guard.spent == __import__("decimal").Decimal("0.210")
 
 
+def test_a_post_already_gone_at_x_counts_as_deleted_and_costs_nothing(world):
+    world.announce("e1", "Words " + LINK, url=LINK)
+    world.x.send(world.queued_row("e1"))
+    world.x_server.script.append(("status", 404, {"title": "Not Found"}, {}))
+    assert world.x.delete(world.queued_row("e1"), by="editor").status == "withdrawn"
+    row = world.queued_row("e1")
+    assert row["status"] == "withdrawn" and "already gone" in row["reason"]
+    assert row["cost"] == "0.200" and world.guard.spent == __import__("decimal").Decimal("0.200")
+
+
 def test_the_log_row_with_cost_matches_the_schema(world):
     jsonschema = pytest.importorskip("jsonschema")
     path = os.path.join(

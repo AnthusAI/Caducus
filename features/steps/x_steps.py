@@ -90,6 +90,11 @@ def step_post_then_hang(context):
     context.xw.x_server.script.append(("post-then-hang",))
 
 
+@given("X no longer has the post")
+def step_post_already_gone(context):
+    context.xw.x_server.script.append(("status", 404, {"title": "Not Found"}, {}))
+
+
 @given("X answers the post request with a 503")
 def step_503(context):
     context.xw.x_server.script.append(("status", 503, {"title": "Service Unavailable"}, {}))

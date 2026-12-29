@@ -85,6 +85,13 @@ Feature: A host announces on a publication's X account through Caducus
     And the delivery was withdrawn by "editor@example.org" with the time
     And the delivery records a cost of 0.210 USD
 
+  Scenario: A post already deleted by hand is still withdrawn, at no charge
+    Given a delivered announcement
+    And X no longer has the post
+    When the host withdraws the post as "editor@example.org"
+    Then the delivery was withdrawn by "editor@example.org" with the time
+    And the delivery records a cost of 0.200 USD
+
   Scenario: A paused host posts nothing
     Given the host has paused announcements because "paused by the owner"
     When the host sends the announcement "story.announce:acct1:lineage10" with a link twice
